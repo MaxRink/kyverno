@@ -1,8 +1,9 @@
 # AGENTS.md — pkg/deprecations
 
 This package owns the 1.20 write-time denial of legacy `kyverno.io` policy APIs. It decides
-admission outcomes from raw request metadata only and must never import a typed policy API, because
-it has to keep working after #17713 deletes `api/kyverno/v1` and the generated clients.
+admission outcomes from raw request metadata only and must never import a typed policy API: #17713
+has already deleted `api/kyverno/v1`, `api/kyverno/v1beta1`, and their generated clients, and this
+package must keep working regardless of what else gets removed from `api/kyverno` later.
 
 ## The invariant
 
@@ -17,7 +18,8 @@ always pass. There are exactly two exceptions, both narrow:
 
 - Finalizer removal on an already-terminating object, via
   `admissionutils.IsFinalizerRemovalOnTerminatingObject`. See that package's `AGENTS.md`.
-- Subresources registered through `AllowSubresourceForLegacyStatusWriter`, currently only `status`.
+- Subresources registered through `AllowSubresourceForLegacyStatusWriter`. Nothing registers any
+  today (see below), so this exception is currently dormant, not active.
 
 Do not widen either. The blanket "any subresource passes" bypass this replaced is the exact hole
 issue #17708 set out to close.
@@ -35,22 +37,22 @@ a known starting point. It deliberately leaves the subresource allowances alone,
 registered from `init()` and cannot be re-triggered within a process. Never add a selective remove.
 
 The registries are empty by default, so this package on its own denies unconditionally. Each
-allowance is registered *by the legacy code that justifies it*, so deleting that code deletes the
-allowance in the same commit:
+allowance was registered *by the legacy code that justifies it*, so deleting that code deletes the
+allowance in the same commit. #17710 deleted the last three registrants of
+`AllowSubresourceForLegacyStatusWriter("status")` — the `legacy_status.go` files holding Kyverno's
+own legacy status writers in `pkg/controllers/admissionpolicygenerator`, `pkg/controllers/cleanup`,
+and `pkg/controllers/webhook` — along with the writers themselves, so that registry is now empty
+too. `AllowSubresourceForLegacyStatusWriter` itself stays in `block.go`, unused, for the same reason
+as `RegisterLegacyExecutionEscapeHatch` below: it's a documented hook for genuinely restored legacy
+code, not something to call speculatively.
 
-| Allowance | Registered from | Deleted by |
-|---|---|---|
-| Escape hatch (kyverno) | `pkg/webhooks/resource/legacy_hatch.go`, from `NewHandlers` over `policycache.Cache` | Removing the policy cache or the legacy branch |
-| Escape hatch (cleanup) | `pkg/controllers/cleanup/legacy_hatch.go`, from `NewController` | Removing the legacy cleanup scheduler |
-| `status` subresource | The three `legacy_status.go` files holding Kyverno's own legacy status writers | Deleting those writers |
-
-**Do not move a registration to a file that is not itself legacy execution.** An earlier design
-registered the hatch from the typed validation handlers; those are not execution, so a tree could
-compile with execution removed and the hatch still honouring `FLAG_BLOCK_LEGACY_POLICY_APIS=false`.
-That is the forbidden state.
-
-When #17710 removes legacy execution, verify the registrations disappear with it rather than
-deleting these functions outright.
+#17710 also deleted both escape-hatch registration sites (`pkg/webhooks/resource/legacy_hatch.go`,
+registered from `NewHandlers` over the now-deleted `policycache.Cache`, and
+`pkg/controllers/cleanup/legacy_hatch.go`, registered from `NewController` in the now-deleted
+`pkg/controllers/cleanup`) along with the legacy execution they guarded. `RegisterLegacyExecutionEscapeHatch`
+itself stays in `block.go` as a documented, currently-unused hook — nothing in the tree calls it, so
+the write-time denial is unconditional. Do not reintroduce a call to it outside genuinely restored
+legacy execution code.
 
 ## Keep this package's own source type-free
 
@@ -58,10 +60,9 @@ deleting these functions outright.
 the `policywarnings` subpackage, so that extraction removes their direct type dependency from
 `deprecations.go`.
 
-One transitive path remains: `block.go` imports `pkg/utils/admission` for the finalizer check, and
-that package still carries typed helpers such as `policy.go`. Those are consumed only by the legacy
-handlers, so #17710 deletes them with their callers before #17713 deletes the types. If that ordering
-ever changes, split the type-free helpers out rather than reintroducing typed code here.
+`block.go` imports `pkg/utils/admission` for the finalizer check. That package no longer carries any
+`api/kyverno/v1`/`v1beta1`-typed helpers; its remaining typed helper (`policy.go`) is scoped to the
+CEL `policies.kyverno.io` types, not the legacy ones #17713 removed.
 
 ## Webhook rules
 
